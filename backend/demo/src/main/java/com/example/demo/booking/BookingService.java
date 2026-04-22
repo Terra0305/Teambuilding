@@ -8,6 +8,8 @@ import com.example.demo.user.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -21,8 +23,22 @@ public class BookingService {
 
     @Transactional
     public BookingResponseDto bookTrain(Long userId, Long trainId) {
+        if (userId == null || trainId == null) {
+            throw new IllegalArgumentException("사용자 정보와 기차 정보가 필요합니다.");
+        }
+
         User user = userRepository.findById(userId).orElseThrow(() -> new IllegalArgumentException("존재하지 않는 회원입니다."));
         Train train = trainRepository.findById(trainId).orElseThrow(() -> new IllegalArgumentException("존재하지 않는 기차입니다."));
+
+        if (!train.getDepartureTime().isAfter(LocalDateTime.now())) {
+            throw new IllegalArgumentException("이미 출발한 기차는 예매할 수 없습니다.");
+        }
+
+        boolean alreadyBooked = bookingRepository.existsByUser_IdAndTrain_IdAndStatusIn(
+                userId, trainId, List.of(BookingStatus.PENDING, BookingStatus.CONFIRMED));
+        if (alreadyBooked) {
+            throw new IllegalArgumentException("이미 예매한 기차입니다.");
+        }
 
         Booking newBooking = new Booking(user, train);
         Booking savedBooking = bookingRepository.save(newBooking);
@@ -60,13 +76,15 @@ public class BookingService {
         Booking booking = bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 예매입니다."));
 
-        // 예매를 취소하려는 사용자가 해당 예매의 소유자인지 확인
         if (!booking.getUser().getId().equals(userId)) {
             throw new IllegalArgumentException("예매 취소 권한이 없습니다.");
         }
 
-        // 예매 상태를 CANCELED로 변경
+        if (booking.getStatus() == BookingStatus.CANCELED) {
+            throw new IllegalArgumentException("이미 취소된 예매입니다.");
+        }
+
         booking.setStatus(BookingStatus.CANCELED);
-        bookingRepository.save(booking); // 변경된 상태 저장
+        bookingRepository.save(booking);
     }
 }

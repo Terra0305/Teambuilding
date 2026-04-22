@@ -66,26 +66,24 @@ public class ChatbotController {
     public ResponseEntity<?> chat(
             @RequestBody ChatRequest request,
             @AuthenticationPrincipal UserDetailsImpl userDetails) {
-        
         try {
-            System.out.println("=== 챗봇 요청 받음 ===");
-            System.out.println("메시지: " + request.getMessage());
-            System.out.println("UserDetails: " + userDetails);
-            
             if (userDetails == null) {
-                System.out.println("오류: userDetails가 null입니다!");
                 return ResponseEntity.status(401).body(Map.of(
                     "success", false,
                     "message", "로그인이 필요합니다."
                 ));
             }
-            
+
+            if (request.getMessage() == null || request.getMessage().isBlank()) {
+                return ResponseEntity.badRequest().body(Map.of(
+                    "success", false,
+                    "message", "메시지를 입력해주세요."
+                ));
+            }
+
             Long userId = userDetails.getUser().getId();
-            System.out.println("User ID: " + userId);
-            
             String response = geminiService.chat(request.getMessage(), userId);
-            System.out.println("응답: " + response);
-            
+
             return ResponseEntity.ok(Map.of(
                 "success", true,
                 "message", response

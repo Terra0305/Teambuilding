@@ -12,6 +12,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
@@ -41,6 +42,10 @@ public class GeminiService {
     @Transactional
     public String chat(String userMessage, Long userId) {
         try {
+            if (!StringUtils.hasText(apiKey)) {
+                return "Gemini API 키가 설정되지 않았습니다. GEMINI_API_KEY 환경변수를 설정해주세요.";
+            }
+
             User user = userRepository.findById(userId)
                     .orElseThrow(() -> new IllegalArgumentException("User not found"));
 
@@ -165,10 +170,10 @@ public class GeminiService {
             "CRITICAL INSTRUCTIONS:\n" +
             "1. ALWAYS use tools to get real data. NEVER make assumptions or ask clarifying questions when you can use tools.\n" +
             "2. NEVER call 'book_train' if the conversation history already contains a successful 'book_train' function response for the same train. Check the history carefully.\n" +
-            "3. When user mentions dates in Korean (like '10월27일'), convert to YYYY-MM-DD format (" + todayStr + ")\n" +
-            "3. Common Korean dates:\n" +
+            "3. Convert date expressions carefully. Absolute dates such as '10월27일' or '10/27' must stay as that calendar date in YYYY-MM-DD format. Relative dates such as '오늘' and '내일' should be converted using the current date.\n" +
+            "4. Common Korean dates:\n" +
             "   - '오늘', 'today' → " + todayStr + "\n" +
-            "   - '10월27일', '10/27' → " + todayStr + "\n" +
+            "   - '10월27일', '10/27' → convert to the actual upcoming calendar date, not today\n" +
             "   - '내일', 'tomorrow' → " + tomorrowStr + "\n\n" +
             "Available destinations: 용산, 광주송정, 서울, 부산, 대전, 대구\n" +
             "- If user says '광주', assume '광주송정'\n\n" +
