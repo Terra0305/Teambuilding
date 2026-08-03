@@ -103,7 +103,7 @@ function TrainBooking() {
     setMessage('기차편을 검색 중입니다...');
     setTrains([]);
 
-    const url = `http://localhost:8080/api/trains?origin=${origin}&destination=${destination}&date=${date}`;
+    const url = `/api/trains?origin=${origin}&destination=${destination}&date=${date}`;
 
     fetch(url)
       .then(response => {
@@ -134,7 +134,7 @@ function TrainBooking() {
       return;
     }
 
-    fetch('http://localhost:8080/api/bookings', {
+    fetch('/api/bookings', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

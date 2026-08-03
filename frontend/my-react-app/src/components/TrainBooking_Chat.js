@@ -160,7 +160,7 @@ function TrainBooking_Chat() {
         return;
       }
 
-      const response = await fetch('http://localhost:8080/api/chatbot/chat', {
+      const response = await fetch('/api/chatbot/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

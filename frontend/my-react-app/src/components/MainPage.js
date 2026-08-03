@@ -121,10 +121,10 @@ function MainPage() {
     const token = localStorage.getItem('jwtToken');
     if (token) {
       Promise.all([
-        fetch('http://localhost:8080/api/me', {
+        fetch('/api/me', {
           headers: { 'Authorization': `Bearer ${token}` }
         }),
-        fetch('http://localhost:8080/api/my-bookings', {
+        fetch('/api/my-bookings', {
           headers: { 'Authorization': `Bearer ${token}` }
         })
       ]).then(async ([userRes, bookingsRes]) => {

@@ -39,6 +39,10 @@ public class MCPTool {
     }
     
     public static MCPTool bookTrain() {
+        // userId는 스키마에 노출하지 않는다: GeminiService.handleFunctionCall이
+        // JWT로 인증된 실제 로그인 사용자의 ID로 항상 덮어쓰기 때문에, 모델이 알 수도
+        // 없는 값을 "필수 파라미터"로 요구하면 모델이 사용자에게 되묻거나 값을
+        // 지어내는(hallucination) 원인이 된다.
         return new MCPTool(
             "book_train",
             "선택한 기차를 예매합니다. 사용자가 로그인되어 있어야 합니다",
@@ -48,34 +52,25 @@ public class MCPTool {
                     "trainId", Map.of(
                         "type", "integer",
                         "description", "예매할 기차의 ID"
-                    ),
-                    "userId", Map.of(
-                        "type", "integer",
-                        "description", "예매하는 사용자의 ID"
                     )
                 ),
-                "required", new String[]{"trainId", "userId"}
+                "required", new String[]{"trainId"}
             )
         );
     }
-    
+
     public static MCPTool getMyBookings() {
         return new MCPTool(
             "get_my_bookings",
             "현재 사용자의 예매 목록을 조회합니다",
             Map.of(
                 "type", "object",
-                "properties", Map.of(
-                    "userId", Map.of(
-                        "type", "integer",
-                        "description", "조회할 사용자의 ID"
-                    )
-                ),
-                "required", new String[]{"userId"}
+                "properties", Map.of(),
+                "required", new String[]{}
             )
         );
     }
-    
+
     public static MCPTool cancelBooking() {
         return new MCPTool(
             "cancel_booking",
@@ -86,13 +81,9 @@ public class MCPTool {
                     "bookingId", Map.of(
                         "type", "integer",
                         "description", "취소할 예매의 ID"
-                    ),
-                    "userId", Map.of(
-                        "type", "integer",
-                        "description", "예매를 취소하는 사용자의 ID"
                     )
                 ),
-                "required", new String[]{"bookingId", "userId"}
+                "required", new String[]{"bookingId"}
             )
         );
     }

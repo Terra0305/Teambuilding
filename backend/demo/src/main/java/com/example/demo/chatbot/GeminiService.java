@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -25,6 +26,15 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class GeminiService {
+
+    // Gemini가 도구 호출을 계속 이어가며 답을 못 내는 경우를 대비한 안전장치.
+    // 이 값이 없으면 함수 호출이 반복될 때마다 재귀 호출 + API 요청이 무한히 쌓일 수 있다.
+    private static final int MAX_FUNCTION_CALL_DEPTH = 5;
+
+    // Gemini에 매 턴마다 대화 전체를 다시 보내면 토큰 사용량/지연시간이 대화가
+    // 길어질수록 계속 커지고, 결국 모델의 컨텍스트 한도를 넘길 수 있다.
+    // 최근 N개 메시지만 잘라서 보낸다.
+    private static final int MAX_HISTORY_MESSAGES = 20;
 
     @Value("${gemini.api.key}")
     private String apiKey;
@@ -44,13 +54,14 @@ public class GeminiService {
             User user = userRepository.findById(userId)
                     .orElseThrow(() -> new IllegalArgumentException("User not found"));
 
-            // DB에서 대화 내역 로드
+            // DB에서 대화 내역 로드 (최근 N개만 사용 - 컨텍스트 크기 제한)
             List<ChatMessage> dbHistory = chatMessageRepository.findByUserIdOrderByCreatedAtAsc(userId);
             List<Map<String, Object>> conversationHistory = dbHistory.stream()
+                    .skip(Math.max(0, dbHistory.size() - MAX_HISTORY_MESSAGES))
                     .map(msg -> gson.<Map<String, Object>>fromJson(msg.getContent(), Map.class))
                     .collect(Collectors.toCollection(ArrayList::new));
 
-            // 새 사용자 메시지 추가 및 DB 저장
+            // 새 사용자 메시지 추가 및 DB 저장 (DB에는 항상 전체 이력을 남긴다)
             Map<String, Object> userMessageMap = Map.of(
                     "role", "user",
                     "parts", List.of(Map.of("text", userMessage)));
@@ -58,7 +69,7 @@ public class GeminiService {
             chatMessageRepository.save(new ChatMessage(user, "user", gson.toJson(userMessageMap)));
 
             JsonObject response = callGeminiWithTools(conversationHistory, userId);
-            return processGeminiResponse(response, conversationHistory, user, userId);
+            return processGeminiResponse(response, conversationHistory, user, userId, 0);
 
         } catch (WebClientResponseException e) {
             System.err.println("API 오류: " + e.getStatusCode());
@@ -116,11 +127,11 @@ public class GeminiService {
                         "CRITICAL INSTRUCTIONS:\n" +
                         "1. ALWAYS use tools to get real data. NEVER make assumptions or ask clarifying questions when you can use tools.\n"
                         +
-                        "2. When user mentions dates in Korean (like '10월27일'), convert to YYYY-MM-DD format ("
-                        + todayStr + ")\n" +
-                        "3. Common Korean dates:\n" +
+                        "2. When user mentions a date in Korean (like '10월27일' or '10/27'), convert it to "
+                        + "YYYY-MM-DD format using the CURRENT YEAR (" + today.getYear() + ") unless the user "
+                        + "explicitly states a different year.\n" +
+                        "3. Common Korean relative dates:\n" +
                         "   - '오늘', 'today' → " + todayStr + "\n" +
-                        "   - '10월27일', '10/27' → " + todayStr + "\n" +
                         "   - '내일', 'tomorrow' → " + tomorrowStr + "\n\n" +
                         "Available destinations: 용산, 광주송정, 서울, 부산, 대전, 대구\n" +
                         "- If user says '광주', assume '광주송정'\n\n" +
@@ -160,14 +171,17 @@ public class GeminiService {
                 .bodyValue(gson.toJson(requestBody))
                 .retrieve()
                 .bodyToMono(String.class)
+                .timeout(Duration.ofSeconds(30))
                 .block();
 
         return gson.fromJson(responseStr, JsonObject.class);
     }
 
-    @Transactional
+    // 이 메서드는 GeminiService 내부(this.chat())에서만 호출되는 private 메서드이므로
+    // @Transactional을 붙여도 Spring AOP 프록시를 거치지 않아(self-invocation) 아무 효과가
+    // 없다. 실제 트랜잭션 경계는 이 메서드를 호출하는 public chat()의 @Transactional이 담당한다.
     private String processGeminiResponse(JsonObject response, List<Map<String, Object>> history, User user,
-            Long userId) {
+            Long userId, int depth) {
         if (!response.has("candidates") || response.getAsJsonArray("candidates").isEmpty()) {
             return "응답 없음";
         }
@@ -185,7 +199,11 @@ public class GeminiService {
         JsonObject firstPart = parts.get(0).getAsJsonObject();
 
         if (firstPart.has("functionCall")) {
-            return handleFunctionCall(firstPart, history, user, userId);
+            if (depth >= MAX_FUNCTION_CALL_DEPTH) {
+                System.err.println("함수 호출 최대 깊이(" + MAX_FUNCTION_CALL_DEPTH + ") 초과 - 응답 생성을 중단합니다.");
+                return "죄송합니다, 요청을 처리하는 데 문제가 발생했습니다. 다시 시도해주세요.";
+            }
+            return handleFunctionCall(firstPart, history, user, userId, depth);
         }
 
         if (firstPart.has("text")) {
@@ -195,9 +213,8 @@ public class GeminiService {
         return "응답 파싱 실패";
     }
 
-    @Transactional
     private String handleFunctionCall(JsonObject functionCallPart, List<Map<String, Object>> history, User user,
-            Long userId) {
+            Long userId, int depth) {
         JsonObject functionCall = functionCallPart.getAsJsonObject("functionCall");
         String functionName = functionCall.get("name").getAsString();
         JsonObject args = functionCall.has("args") ? functionCall.getAsJsonObject("args") : new JsonObject();
@@ -207,6 +224,8 @@ public class GeminiService {
 
         if (functionName.equals("book_train") || functionName.equals("get_my_bookings")
                 || functionName.equals("cancel_booking")) {
+            // 모델이 임의의 userId를 만들어 보내더라도 항상 실제 로그인 사용자의 ID로
+            // 덮어써서, 다른 사용자의 예매를 조회/취소하지 못하도록 막는다.
             argsMap.put("userId", userId.doubleValue());
         }
 
@@ -223,6 +242,6 @@ public class GeminiService {
         chatMessageRepository.save(new ChatMessage(user, "function", gson.toJson(functionResponseMap)));
 
         JsonObject finalResponse = callGeminiWithTools(history, userId);
-        return processGeminiResponse(finalResponse, history, user, userId);
+        return processGeminiResponse(finalResponse, history, user, userId, depth + 1);
     }
 }

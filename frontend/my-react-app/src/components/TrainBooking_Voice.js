@@ -174,7 +174,7 @@ function TrainBooking_Voice() {
 
           setMessages(prev => [...prev, { from: 'bot', text: '음성을 분석 중입니다...' }]);
 
-          const sttResponse = await fetch('http://localhost:8080/api/stt/transcribe', {
+          const sttResponse = await fetch('/api/stt/transcribe', {
             method: 'POST',
             headers: {
               'Authorization': `Bearer ${token}`
@@ -203,7 +203,7 @@ function TrainBooking_Voice() {
           // Chatbot 요청 (기존 로직 재사용)
           // token은 위에서 이미 선언됨
 
-          const chatResponse = await fetch('http://localhost:8080/api/chatbot/chat', {
+          const chatResponse = await fetch('/api/chatbot/chat', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',

@@ -13,6 +13,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 @Component
 @RequiredArgsConstructor
@@ -41,6 +42,23 @@ public class DummyDataInitializer implements CommandLineRunner {
                 System.out.println("사용자 생성 완료: " + user.getUsername());
             }
 
+            // 오늘 기준으로 필요한 데이터 범위(오늘+90일)까지 이미 커버되어 있으면
+            // 재생성을 건너뛴다. 재시작할 때마다 전체 삭제 후 재생성하면 그 사이에
+            // 쌓인 실제 예매(Booking)까지 통째로 사라지므로, 데이터가 이미 최신이면
+            // 손대지 않는 것이 안전하다.
+            LocalDate today = LocalDate.now();
+            LocalDate requiredEndDate = today.plusDays(90);
+
+            Optional<Train> latestTrain = trainRepository.findTopByOrderByDepartureTimeDesc();
+            boolean needsRegeneration = latestTrain.isEmpty()
+                    || latestTrain.get().getDepartureTime().toLocalDate().isBefore(requiredEndDate);
+
+            if (!needsRegeneration) {
+                System.out.println("기차 데이터가 이미 " + requiredEndDate + "까지 채워져 있어 재생성을 건너뜁니다.");
+                System.out.println("=== 초기화 완료 (변경 없음) ===");
+                return;
+            }
+
             // 기존 데이터 삭제 (순서 중요: Booking -> Train)
             System.out.println("기차 데이터 초기화 및 재생성 시작...");
             bookingRepository.deleteAll(); // Booking이 Train을 참조하므로 먼저 삭제
@@ -48,8 +66,7 @@ public class DummyDataInitializer implements CommandLineRunner {
 
             // 2025년 1월 1일부터 오늘+90일까지
             LocalDate startDate = LocalDate.of(2025, 1, 1);
-            LocalDate today = LocalDate.now();
-            LocalDate endDate = today.plusDays(90);
+            LocalDate endDate = requiredEndDate;
 
             System.out.println("생성 기간: " + startDate + " ~ " + endDate);
 
