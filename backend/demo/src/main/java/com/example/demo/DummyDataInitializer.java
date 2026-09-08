@@ -1,6 +1,5 @@
 package com.example.demo;
 
-import com.example.demo.booking.BookingRepository;
 import com.example.demo.train.Train;
 import com.example.demo.train.TrainRepository;
 import com.example.demo.user.User;
@@ -19,9 +18,11 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class DummyDataInitializer implements CommandLineRunner {
 
+    private static final LocalDate SEED_START_DATE = LocalDate.of(2025, 1, 1);
+    private static final int GENERATE_AHEAD_DAYS = 90;
+
     private final TrainRepository trainRepository;
     private final UserRepository userRepository;
-    private final BookingRepository bookingRepository;
     private final PasswordEncoder passwordEncoder;
 
     @Override
@@ -29,9 +30,7 @@ public class DummyDataInitializer implements CommandLineRunner {
         try {
             System.out.println("=== DummyDataInitializer 시작 ===");
 
-            long existingTrainCount = trainRepository.count();
             long existingUserCount = userRepository.count();
-            System.out.println("기존 기차 데이터 개수: " + existingTrainCount);
             System.out.println("기존 사용자 데이터 개수: " + existingUserCount);
 
             // 사용자 데이터 생성
@@ -42,37 +41,39 @@ public class DummyDataInitializer implements CommandLineRunner {
                 System.out.println("사용자 생성 완료: " + user.getUsername());
             }
 
-            // 오늘 기준으로 필요한 데이터 범위(오늘+90일)까지 이미 커버되어 있으면
-            // 재생성을 건너뛴다. 재시작할 때마다 전체 삭제 후 재생성하면 그 사이에
-            // 쌓인 실제 예매(Booking)까지 통째로 사라지므로, 데이터가 이미 최신이면
-            // 손대지 않는 것이 안전하다.
+            // 오늘 기준으로 필요한 데이터 범위(오늘+90일)까지 채워져 있는지 확인한다.
+            // 주의: 이 값은 "오늘"을 기준으로 매일 하루씩 앞으로 밀린다. 만약 여기서
+            // "기존 데이터를 전부 지우고 다시 생성"하는 방식을 쓰면, 어제 생성한
+            // 데이터의 마지막 날짜(requiredEndDate)는 오늘 기준으로는 이미 하루
+            // 모자란 상태가 되어 재시작할 때마다(날짜가 바뀔 때마다) 매번 전체
+            // 삭제·재생성이 트리거된다 — 결국 Booking까지 계속 사라지는 원래 버그가
+            // 그대로 재발한다. 그래서 삭제는 아예 하지 않고, 부족한 "미래 날짜"만
+            // 추가로 생성하는 증분(incremental) 방식으로 처리한다. 이미 존재하는
+            // Train/Booking은 어떤 경우에도 건드리지 않는다.
             LocalDate today = LocalDate.now();
-            LocalDate requiredEndDate = today.plusDays(90);
+            LocalDate requiredEndDate = today.plusDays(GENERATE_AHEAD_DAYS);
 
             Optional<Train> latestTrain = trainRepository.findTopByOrderByDepartureTimeDesc();
-            boolean needsRegeneration = latestTrain.isEmpty()
-                    || latestTrain.get().getDepartureTime().toLocalDate().isBefore(requiredEndDate);
 
-            if (!needsRegeneration) {
-                System.out.println("기차 데이터가 이미 " + requiredEndDate + "까지 채워져 있어 재생성을 건너뜁니다.");
-                System.out.println("=== 초기화 완료 (변경 없음) ===");
-                return;
+            LocalDate generateFrom;
+            if (latestTrain.isEmpty()) {
+                // 최초 실행: 시드 시작일부터 전체 생성
+                generateFrom = SEED_START_DATE;
+            } else {
+                LocalDate latestDate = latestTrain.get().getDepartureTime().toLocalDate();
+                if (!latestDate.isBefore(requiredEndDate)) {
+                    System.out.println("기차 데이터가 이미 " + requiredEndDate + "까지 채워져 있어 생성을 건너뜁니다.");
+                    System.out.println("=== 초기화 완료 (변경 없음) ===");
+                    return;
+                }
+                // 이미 있는 마지막 날짜 다음 날부터만 추가로 생성 (기존 데이터는 유지)
+                generateFrom = latestDate.plusDays(1);
             }
 
-            // 기존 데이터 삭제 (순서 중요: Booking -> Train)
-            System.out.println("기차 데이터 초기화 및 재생성 시작...");
-            bookingRepository.deleteAll(); // Booking이 Train을 참조하므로 먼저 삭제
-            trainRepository.deleteAll(); // 기존 데이터 삭제
-
-            // 2025년 1월 1일부터 오늘+90일까지
-            LocalDate startDate = LocalDate.of(2025, 1, 1);
-            LocalDate endDate = requiredEndDate;
-
-            System.out.println("생성 기간: " + startDate + " ~ " + endDate);
+            System.out.println("생성 기간: " + generateFrom + " ~ " + requiredEndDate);
 
             List<Train> trains = new ArrayList<>();
-
-            for (LocalDate date = startDate; !date.isAfter(endDate); date = date.plusDays(1)) {
+            for (LocalDate date = generateFrom; !date.isAfter(requiredEndDate); date = date.plusDays(1)) {
                 // 1) 용산 <-> 광주송정 (호남선)
                 addTrain(trains, date, "KTX", "용산", "광주송정", 9, 0, 2, 30, 50000);
                 addTrain(trains, date, "KTX", "광주송정", "용산", 14, 0, 2, 30, 50000);
@@ -93,7 +94,7 @@ public class DummyDataInitializer implements CommandLineRunner {
             }
 
             trainRepository.saveAll(trains);
-            System.out.println("총 " + trains.size() + "개의 기차 생성 완료!");
+            System.out.println("총 " + trains.size() + "개의 기차 생성 완료! (하루 10편)");
 
             long finalTrainCount = trainRepository.count();
             long finalUserCount = userRepository.count();
