@@ -1,7 +1,7 @@
 # 포트폴리오 정리 — Gemini 챗봇 연동 & 더미 기차 데이터 초기화
 
-> 이 문서는 프로젝트 중 **본인이 담당한 두 파트**(① Gemini API 연동 기차 예매 챗봇, ② `DummyDataInitializer` 더미 데이터 생성기)를
-> 면접 대비 + 복습용으로 정리한 것입니다. "무엇을 만들었는지"뿐 아니라 "왜 그렇게 만들었는지 / 어떤 버그가 있었고 왜 생겼는지 / 면접관이 물어볼 만한 질문"까지 포함합니다.
+> 이 문서는 프로젝트 중 **본인이 담당한 두 파트**(① Gemini API 연동 기차 예매 챗봇, ② `DummyDataInitializer` 더미 데이터 생성기)의 구조와,
+> 코드를 다시 읽으며 발견하고 고친 버그를 정리한 기록입니다. 무엇을 만들었는지뿐 아니라 왜 그렇게 만들었는지, 어떤 버그가 왜 생겼는지까지 담았습니다.
 
 ---
 
@@ -105,11 +105,12 @@ if (latestTrain.isEmpty()) {
 ### 추가로 적용한 최적화
 `spring.jpa.properties.hibernate.jdbc.batch_size=50` 등을 `application.properties`에 추가해서 최초 실행 시의 대량 `saveAll()`(7,000건 이상)이 JDBC 배치 insert를 타도록 설정했다.
 
-> ⚠️ **면접에서 정직하게 말해야 할 캐치**: `Train`/`Booking`/`User` 엔티티가 모두 `@GeneratedValue(strategy = GenerationType.IDENTITY)`를 쓰고 있는데, Hibernate는 **IDENTITY 전략에서는 JDBC 배치 insert를 사용하지 못한다**(각 insert 직후 생성된 키를 즉시 받아와야 하므로 배치로 묶을 수 없음). 즉 이 설정을 켜도 이 프로젝트의 엔티티들에는 실질적인 성능 이득이 크지 않다. 진짜로 배치 insert 이득을 보려면 `GenerationType.SEQUENCE` + `allocationSize`로 전략을 바꿔야 하는데, 이는 스키마 변경(운영 DB 마이그레이션)이 필요한 더 큰 작업이라 이번 범위에서는 반영하지 않았다. **"IDENTITY 전략과 배치 insert가 근본적으로 상충한다"는 사실을 아는 것 자체가 면접에서 어필 포인트**가 된다.
+> ⚠️ **한계: IDENTITY 전략과 배치 insert**: `Train`/`Booking`/`User` 엔티티가 모두 `@GeneratedValue(strategy = GenerationType.IDENTITY)`를 쓰고 있는데, Hibernate는 **IDENTITY 전략에서는 JDBC 배치 insert를 사용하지 못한다**(각 insert 직후 생성된 키를 즉시 받아와야 하므로 배치로 묶을 수 없음). 즉 이 설정을 켜도 이 프로젝트의 엔티티들에는 실질적인 성능 이득이 크지 않다. 진짜로 배치 insert 이득을 보려면 `GenerationType.SEQUENCE` + `allocationSize`로 전략을 바꿔야 하는데, 이는 스키마 변경(운영 DB 마이그레이션)이 필요한 더 큰 작업이라 이번 범위에서는 반영하지 않았다.
 
 ---
 
-## 4. 이번에 발견하고 고친 버그 목록 (트러블슈팅 스토리로 활용)
+## 4. 이번에 발견하고 고친 버그 목록
+(아래 버그는 프로젝트 종료 후 코드를 다시 검토하며 발견하고 수정한 것이다.)
 
 ### 4-1. DummyDataInitializer가 재시작마다 예매 데이터를 통째로 삭제 (Critical, 2단계로 고쳐진 버그)
 - **증상**: 서버 재배포/재시작할 때마다 사용자의 예매 내역이 전부 사라짐.
@@ -132,7 +133,7 @@ if (latestTrain.isEmpty()) {
 - **증상**: `processGeminiResponse()`, `handleFunctionCall()`에 `@Transactional`이 붙어 있었지만, 이 메서드들은 **같은 클래스 내부(`this`)에서 직접 호출되는 private 메서드**였음.
 - **원인**: Spring의 `@Transactional`은 AOP 프록시 기반으로 동작한다. 프록시는 **외부에서 프록시 객체를 거쳐 호출될 때만** 트랜잭션을 시작/커밋한다. 클래스 내부에서 `this.someMethod()`로 호출하면(self-invocation) 프록시를 거치지 않으므로 `@Transactional`이 조용히 무시된다. 게다가 `private` 메서드는 애초에 프록시가 오버라이드할 수 없어서 AOP 적용 대상 자체가 아니다.
 - **해결**: 불필요한 `@Transactional`을 제거하고, 실제 트랜잭션 경계는 이들을 호출하는 public `chat()` 메서드 하나로 명확히 함(어차피 REQUIRED 전파로 같은 트랜잭션을 공유하고 있었음).
-- **배운 점**: **Spring 면접 단골 질문**. "`@Transactional`이 항상 동작하지 않는 경우 3가지"를 물으면: (1) self-invocation(자기 자신 호출), (2) `private`/`final` 메서드, (3) 체크 예외(checked exception)를 던질 때 기본적으로 롤백되지 않는 경우, 를 예로 들 수 있다.
+- **배운 점**: 같은 이유로 @Transactional이 동작하지 않는 대표적인 경우는 (1) self-invocation(자기 자신 호출), (2) private/final 메서드, (3) 체크 예외(checked exception)를 던질 때 기본적으로 롤백되지 않는 경우다.
 
 ### 4-5. Gemini 도구 스키마에 서버가 항상 덮어쓰는 `userId`를 "필수 파라미터"로 노출 (설계 버그)
 - **증상**: `book_train`, `get_my_bookings`, `cancel_booking` 함수의 JSON Schema에 `userId`가 `required`로 들어 있었는데, 실제로는 `GeminiService.handleFunctionCall()`이 **JWT로 인증된 실제 사용자 ID로 항상 덮어썼음**. 모델 입장에서는 자기가 알지도 못하는 값을 필수로 채워야 하니, 사용자에게 "회원 번호가 뭐예요?"라고 되묻거나 값을 지어낼 위험이 있었음.
@@ -157,35 +158,7 @@ if (latestTrain.isEmpty()) {
 
 ---
 
-## 5. 면접에서 나올 법한 질문 & 답변 포인트
-
-**Q1. 왜 REST API 방식이 아니라 Function Calling(도구 호출)을 썼나요?**
-> 단순 프롬프트만으로는 "실시간 기차 시간표"나 "내 예매 내역" 같은 최신/개인화 데이터를 모델이 알 수 없다(모델은 학습 시점 지식만 가짐 + hallucination 위험). Function Calling을 쓰면 모델이 "이 질문엔 실제 DB 조회가 필요하다"고 판단해서 정해진 스키마의 함수를 호출하도록 유도하고, 서버가 그 함수를 실제로 실행해서 **진짜 데이터**를 모델에게 돌려준다. 이렇게 하면 모델이 가짜 기차 시간을 지어내는 걸 막을 수 있다.
-
-**Q2. 사용자가 다른 사람의 예매를 취소하도록 모델에게 요청하면 어떻게 막나요?**
-> 모델이 함수 호출 시 준 `userId`(있다면)를 신뢰하지 않고, `handleFunctionCall()`에서 **JWT로 인증된 실제 로그인 사용자의 ID로 항상 덮어쓴다**. 추가로 `BookingService.cancelBooking()`에서도 `booking.getUser().getId().equals(userId)`로 소유권을 한 번 더 검증한다(서비스 레이어 방어 + 컨트롤러 레이어 방어의 이중 체크).
-
-**Q3. 대화 이력은 어떻게 관리하나요? 무한정 쌓이면 어떻게 되나요?**
-> DB(`ChatMessage`)에는 전체 이력을 영구 저장해서 `/history` API로 조회 가능하게 하고, 실제 Gemini API 호출 시에는 최근 N개(20개)만 잘라서 보낸다. 이렇게 컨텍스트 크기를 관리하지 않으면 대화가 길어질수록 토큰 비용과 지연시간이 계속 증가하고, 결국 모델의 컨텍스트 한도를 초과해 에러가 난다.
-
-**Q4. Gemini가 함수 호출을 계속 반복하면서 응답을 안 주면 어떻게 되나요?**
-> `handleFunctionCall → callGeminiWithTools → processGeminiResponse`가 서로를 재귀 호출하는 구조라 원래는 무한 루프 위험이 있었다. `depth` 카운터로 최대 5회까지만 반복하도록 제한하고, 초과 시 안전한 안내 메시지를 반환하도록 고쳤다.
-
-**Q5. WebClient는 왜 썼고, RestTemplate과 차이는 무엇인가요?**
-> `RestTemplate`은 Spring 5부터 유지보수 모드(신규 기능 추가 안 됨)이고, 논블로킹 I/O를 지원하지 않는다. `WebClient`는 Spring WebFlux의 리액티브 HTTP 클라이언트로, 이 프로젝트처럼 서블릿 기반 MVC 앱에서도 "외부 API를 호출하는 클라이언트"로만 가져다 쓸 수 있다(`spring-boot-starter-webflux` 의존성만 추가). 다만 여기서는 `.block()`으로 동기 호출하듯 쓰고 있어서 리액티브의 이점(백프레셔, 논블로킹)을 완전히 살리진 못한다 — MVC 컨트롤러 스레드에서 쓰는 거라 `.block()` 자체는 안전하지만, 진짜 논블로킹으로 가려면 컨트롤러도 `Mono<String>`을 반환하는 구조로 바꿔야 한다는 점은 알아둘 것.
-
-**Q6. Gson을 쓴 이유는? Jackson과 차이는?**
-> Spring Boot는 기본적으로 Jackson을 내장하지만, 이 프로젝트에서는 Gemini 응답의 동적 JSON 구조(`Map<String, Object>`로 자유롭게 다루기)를 다루기 편해서 Gson을 별도로 추가했다. Jackson은 어노테이션 기반 매핑과 Spring 통합(`@RequestBody` 자동 역직렬화)에 강하고, Gson은 스키마가 고정되지 않은 JSON을 `JsonObject`/`Map`으로 유연하게 파싱할 때 코드가 더 간결하다. (실무에서는 한 프로젝트에 JSON 라이브러리를 두 개 쓰는 건 지양하는 게 맞고, 이 부분은 "일관성 측면에서 개선 여지가 있다"고 솔직히 말할 수 있는 포인트다.)
-
-**Q7. `CommandLineRunner`로 더미 데이터를 넣는 방식의 장단점은?**
-> 장점: 별도 마이그레이션 도구 없이 재현 가능한 시드 데이터를 앱 기동만으로 보장, 로컬 개발/데모 환경 세팅이 빠름. 단점: 멱등성을 직접 챙기지 않으면(이번에 발견한 버그처럼) 재시작마다 데이터가 초기화되는 사고로 이어질 수 있고, 데이터 양이 많아지면 부팅 시간이 늘어난다. 실무에서는 Flyway/Liquibase 같은 마이그레이션 도구 + 별도 `dev`/`test` 프로파일 전용 시더를 분리하는 방식을 더 권장한다.
-
-**Q8. `gemini.api.key=${gemini.api.key}` 같은 설정이 실제로 동작하는 이유는?**
-> Spring Boot의 `Environment`는 `${...}` 플레이스홀더를 해석할 때 OS 환경변수를 담은 `SystemEnvironmentPropertySource`도 조회 대상에 포함하는데, 이 프로퍼티 소스는 `gemini.api.key` 같은 이름을 `GEMINI_API_KEY`(대문자 + 언더스코어)로 자동 변환해서 찾아준다(relaxed binding). 그래서 자기 자신을 참조하는 것처럼 보이는 표기가 실제로는 환경변수 `GEMINI_API_KEY`를 가리켜서 우연히 동작한다. 다만 가독성이 나빠서 `${GEMINI_API_KEY}`로 명시적으로 바꿨다.
-
----
-
-## 6. 더 공부하면 좋을 개념 (심화)
+## 5. 더 공부하면 좋을 개념 (심화)
 
 - **Spring AOP 프록시의 한계**: JDK 동적 프록시 vs CGLIB, self-invocation 문제, `@Transactional`/`@Async`/`@Cacheable`이 똑같이 이 문제를 겪는다는 것.
 - **Hibernate 배치 처리와 ID 생성 전략의 관계**: `IDENTITY` vs `SEQUENCE` vs `TABLE`, 왜 `IDENTITY`가 배치 insert와 상충하는지.
@@ -196,11 +169,11 @@ if (latestTrain.isEmpty()) {
 
 ---
 
-## 7. 직접 주석 달아보며 공부하기 좋은 코드 위치
+## 6. 핵심 코드 위치
 
-AI 도움으로 빠르게 완성한 코드일수록, **한 줄씩 "이게 왜 이렇게 되어 있지?"를 이해하고 넘어가는 연습**이 제일 남는다. 아래는 그러기 좋은 지점들을 난이도 순으로 정리한 것이다. 각 질문 밑에 **정답 설명**을 바로 붙여놨으니, 코드를 파일에서 직접 펼쳐놓고 한 줄씩 대조하면서 읽으면 된다. 이해가 된 문장은 실제로 그 줄 위에 `//` 주석으로 옮겨 적어보는 걸 추천한다 — 손으로 쳐본 설명이 제일 오래 남는다.
+아래는 이 파트를 이해하는 데 핵심이 되는 코드 위치와, 각 코드가 왜 그렇게 작성됐는지에 대한 설명이다.
 
-### 7-1. `GeminiService.java` — `chat()` (51~82행)
+### 6-1. `GeminiService.java` — `chat()` (51~82행)
 ```java
 @Transactional
 public String chat(String userMessage, Long userId) {
@@ -225,7 +198,7 @@ public String chat(String userMessage, Long userId) {
 **Q. `catch (WebClientResponseException e)`와 `catch (Exception e)`를 왜 나눠놨을까?**
 `WebClientResponseException`은 Gemini API 서버가 **HTTP 에러 상태코드(4xx, 5xx)로 응답했을 때**만 터지는 구체적인 예외다 — 상태코드(`e.getStatusCode()`)와 실제 에러 응답 본문(`e.getResponseBodyAsString()`)까지 꺼내볼 수 있어서, "API 키가 잘못됐다", "요청 형식이 틀렸다" 같은 걸 로그로 정확히 남길 수 있다. 그 아래 `catch (Exception e)`는 그 외 나머지 전부(네트워크 자체가 끊김, JSON 파싱 실패, NullPointerException 등)를 잡는 안전망이다. 구체적인 예외를 먼저 잡고 포괄적인 예외를 나중에 잡는 건 Java의 기본 관례다(반대로 쓰면 컴파일 에러가 난다).
 
-### 7-2. `GeminiService.java` — `callGeminiWithTools()` (94~178행)
+### 6-2. `GeminiService.java` — `callGeminiWithTools()` (94~178행)
 Gson의 `JsonObject`/`JsonArray`를 손으로 하나씩 쌓아서 Gemini REST API가 요구하는 JSON을 만드는 부분이다.
 
 **Q. 이 코드가 최종적으로 만드는 JSON은 어떤 모양일까?**
@@ -255,7 +228,7 @@ Gson의 `JsonObject`/`JsonArray`를 손으로 하나씩 쌓아서 Gemini REST AP
 **Q. API 키를 URL에 그대로 넣는 게(`...generateContent?key=%s`) 왜 위험할까?**
 URL(특히 쿼리 파라미터)은 서버 접근 로그, 프록시 로그, 브라우저 히스토리, 그리고 중간에 거치는 CDN/로드밸런서 로그에 **평문으로 고스란히 남는 경우가 많다**. 반면 HTTP 요청 헤더(Gemini는 `x-goog-api-key` 헤더도 지원)로 보내면 이런 일반 접근 로그에는 보통 남지 않는다(단, 헤더도 절대 안전한 건 아니고, 별도 로깅 설정에 따라 다르다). 이 프로젝트는 데모/학습용이라 크게 문제되진 않지만, 실무에서는 "민감한 값을 URL에 넣지 않는다"는 원칙을 지키는 게 안전하다.
 
-### 7-3. `GeminiService.java` — `processGeminiResponse()` / `handleFunctionCall()` (183~246행)
+### 6-3. `GeminiService.java` — `processGeminiResponse()` / `handleFunctionCall()` (183~246행)
 이 프로젝트에서 **가장 중요한 재귀 구조**다.
 
 **Q. 사용자가 "부산 가는 기차 검색하고 바로 예매해줘"라고 하면 `depth`는 어떻게 움직일까?**
@@ -271,7 +244,7 @@ Gson으로 JSON을 `Map<String, Object>`로 파싱하면(예: `gson.fromJson(jso
 **Q. Gemini 응답에 `functionCall`도 `text`도 없으면 어떻게 될까?**
 213행의 `return "응답 파싱 실패"`로 떨어진다. Gemini의 정상적인 응답이라면 항상 `text`나 `functionCall` 둘 중 하나는 있어야 하므로, 이건 "혹시 모를 이상 응답"에 대한 최후 방어선이다.
 
-### 7-4. `chatbot/mcp/MCPService.java` — `executeTool()`
+### 6-4. `chatbot/mcp/MCPService.java` — `executeTool()`
 `switch (toolName) { case "search_trains" -> ... }` 형태의 **Java 14+ switch 표현식(화살표 문법)**을 쓰고 있다.
 
 **Q. 옛날 `switch (x) { case "a": ...; break; }` 문법과 뭐가 다를까?**
@@ -283,7 +256,7 @@ Gson으로 JSON을 `Map<String, Object>`로 파싱하면(예: `gson.fromJson(jso
 **Q. `toLong(Object value)`는 왜 이렇게 여러 타입을 다 처리할까?**
 바로 위에서 설명했듯 Gemini가 보내는 숫자는 보통 `Double`로 역직렬화되지만, 혹시 다른 경로로 `String`("123") 형태의 숫자가 들어올 가능성까지 대비해서 `Number`, `String`, 그 외 타입을 각각 처리하도록 방어적으로 짜여 있다. "들어올 수 있는 타입을 100% 확신할 수 없을 때는 여러 케이스를 다 처리해준다"는 방어적 프로그래밍의 전형적인 예다.
 
-### 7-5. `chatbot/mcp/MCPTool.java` — 정적 팩토리 메서드들
+### 6-5. `chatbot/mcp/MCPTool.java` — 정적 팩토리 메서드들
 
 **Q. `Map.of("type", "object", "properties", Map.of(...), "required", new String[]{...})`는 무엇을 흉내 낸 걸까?**
 이건 **JSON Schema**라는, "JSON 데이터의 구조가 어때야 하는지"를 JSON으로 표현하는 표준 형식을 그대로 흉내 낸 것이다. `type: "object"`(객체다), `properties: {...}`(어떤 필드들이 있는지), `required: [...]`(그중 필수 필드가 뭔지) — Gemini뿐 아니라 OpenAI 등 다른 LLM들의 function calling도 거의 동일한 형식을 쓴다. 즉 이 코드는 "Gemini야, `search_trains`라는 함수를 부르려면 `origin`, `destination`, `date`라는 문자열 파라미터가 다 필요해"라고 **JSON으로 명세서를 써준 것**이다.
@@ -291,7 +264,7 @@ Gson으로 JSON을 `Map<String, Object>`로 파싱하면(예: `gson.fromJson(jso
 **Q. `bookTrain()`은 왜 `userId`가 파라미터 목록에 없을까?**
 서버(`GeminiService.handleFunctionCall()`)가 함수 호출을 실행하기 직전에 **JWT로 인증된 실제 로그인 사용자의 ID로 항상 덮어쓰기 때문**이다(4-5번 버그 참고). 만약 `userId`를 여기 스키마에 다시 넣는다면, Gemini는 자기가 알지도 못하는 값을 "필수"로 채워야 한다고 착각해서 사용자에게 "회원 번호가 뭔가요?"라고 엉뚱하게 되묻거나, 없는 값을 지어내려는 시도를 할 수 있다. 게다가 보안적으로도, 모델이 만든 `userId`를 그대로 믿고 실행하면 **다른 사람 계정을 사칭한 예매/취소**가 가능해지는 심각한 취약점이 된다. 그래서 "모델이 알 수 없고, 몰라도 되는 값은 애초에 스키마에서 빼버린다"는 원칙을 적용한 것이다.
 
-### 7-6. `DummyDataInitializer.java` — `run()`의 멱등성 체크 (버그를 두 번 겪고 나서야 제대로 고친 부분)
+### 6-6. `DummyDataInitializer.java` — `run()`의 멱등성 체크 (버그를 두 번 겪고 나서야 제대로 고친 부분)
 ```java
 Optional<Train> latestTrain = trainRepository.findTopByOrderByDepartureTimeDesc();
 LocalDate generateFrom;
@@ -315,7 +288,7 @@ if (latestTrain.isEmpty()) {
 **Q. `trainNumber`가 중복될 수 있을까?**
 `String.format("%s_%02d%02d_%02d%02d", type, date.getMonthValue(), date.getDayOfMonth(), deptHour, deptMin)`을 보면, `type`이 전부 `"KTX"`로 고정이고 월/일/출발시각만으로 번호를 만든다. 지금 코드는 노선마다 출발 시각이 겹치지 않도록 신경 써서 배치해놨지만(예: 서울→부산은 08:30, 서울→광주송정은 10:00), 만약 나중에 노선을 추가하다가 **우연히 같은 날 같은 시각에 출발하는 두 노선**이 생기면 `trainNumber`가 똑같아진다. 이건 지금 당장 터진 버그는 아니지만, "노선을 늘릴 때 조심해야 할 잠재적 함정"으로 알아두면 좋다.
 
-### 7-7. `chatbot/ChatMessage.java` + `ChatMessageRepository.java`
+### 6-7. `chatbot/ChatMessage.java` + `ChatMessageRepository.java`
 
 **Q. `@ManyToOne(fetch = FetchType.LAZY)`는 왜 `EAGER`가 아니라 `LAZY`일까?**
 `LAZY`는 "실제로 `msg.getUser()`를 호출하는 순간에만 User를 추가로 조회해라", `EAGER`는 "ChatMessage를 조회할 때마다 무조건 User도 같이 조회해라"라는 뜻이다. 이 프로젝트에서 대화 이력을 다룰 때(`GeminiService.chat()`, `ChatbotController.getHistory()`)는 `msg.getContent()`, `msg.getRole()`만 쓰고 `msg.getUser()`는 거의 안 쓴다. `EAGER`로 해두면 대화 이력 20개를 불러올 때마다 User 테이블까지 매번 불필요하게 조인하게 되어 느려진다. **"실제로 안 쓸 가능성이 높은 연관 데이터는 LAZY로 미뤄둔다"**가 기본 원칙이다.
@@ -325,9 +298,8 @@ Spring Data JPA는 이런 "메서드 이름 자체"를 분석해서 자동으로
 ```sql
 SELECT * FROM chat_messages WHERE user_id = ? ORDER BY created_at ASC
 ```
-`application-dev.properties`에 있는 `spring.jpa.show-sql=true`를 켜고 앱을 실제로 실행해보면, 콘솔에 이 실제 SQL이 그대로 찍히는 걸 눈으로 확인할 수 있다. 한 번 직접 켜서 비교해보는 걸 추천한다 — "메서드 이름 → SQL" 감을 잡는 데 제일 좋은 방법이다.
-
-### 7-8. `chatbot/ChatbotController.java` — `getHistory()`
+`application-dev.properties`에 있는 `spring.jpa.show-sql=true`를 켜고 앱을 실제로 실행해보면, 콘솔에 이 실제 SQL이 그대로 찍히는 걸 눈으로 확인할 수 있다.
+### 6-8. `chatbot/ChatbotController.java` — `getHistory()`
 
 **Q. `GeminiService`와 뭐가 중복돼 있을까?**
 `GeminiService.processGeminiResponse()`는 **방금 막 도착한 Gemini 응답**에서 `parts[0]`을 꺼내 `text`인지 `functionCall`인지 구분한다. `ChatbotController.getHistory()`는 **DB에 이미 저장된 과거 `ChatMessage`들**을 다시 꺼내서, 마찬가지로 `parts[0]`을 보고 `text`가 있는 것만 화면에 보여줄 형태로 뽑아낸다. **"parts 배열에서 text를 꺼낸다"는 파싱 로직 자체는 거의 동일**한데, 코드는 두 파일에 따로따로 복사돼 있다(하나는 Gson `JsonObject`로, 하나도 마찬가지로 Gson으로).
@@ -337,9 +309,9 @@ SELECT * FROM chat_messages WHERE user_id = ? ORDER BY created_at ASC
 
 ---
 
-## 8. 알려진 한계 (아직 남아있는 개선 여지 — 정직하게 인지해두기)
+## 7. 알려진 한계
 
 - Gson과 Jackson이 프로젝트에 공존한다. 장기적으로는 하나로 통일하는 게 유지보수에 좋다.
 - `ChatbotController.getHistory()`와 `GeminiService`에 JSON 파싱 로직(role별로 text 뽑아내기)이 중복되어 있다. 공용 매퍼로 추출하면 더 깔끔해진다.
 - Gemini/STT 호출 실패 시 원본 예외 메시지(`e.getMessage()`)를 그대로 사용자에게 노출하고 있다 — 내부 구현 정보 노출 관점에서, 실무라면 사용자에게는 일반 메시지만 보여주고 상세는 서버 로그에만 남기는 편이 안전하다.
-- Hibernate `IDENTITY` 전략 때문에 이번에 추가한 배치 insert 설정이 `DummyDataInitializer`의 저장 성능을 실제로 크게 개선하지는 못한다(3장의 캐치 참고). `SEQUENCE` 전략으로 옮기는 건 스키마 변경이 필요해 이번 범위에서는 보류했다.
+- Hibernate `IDENTITY` 전략 때문에 이번에 추가한 배치 insert 설정이 `DummyDataInitializer`의 저장 성능을 실제로 크게 개선하지는 못한다(3장 참고). `SEQUENCE` 전략으로 옮기는 건 스키마 변경이 필요해 이번 범위에서는 보류했다.
